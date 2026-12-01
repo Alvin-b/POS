@@ -133,6 +133,22 @@ object ButcheryPricing {
         }
     }
 
+    val MEAT_ICON_PRESETS: List<Pair<String, String>> = listOf(
+        "beef" to "Beef",
+        "goat" to "Goat",
+        "chicken" to "Chicken",
+        "matumbo" to "Matumbo",
+        "pork" to "Pork"
+    )
+
+    fun normalizeIconKey(raw: String?): String = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+        "goat", "goat_meat", "mbuzi", "mutton", "lamb" -> "goat"
+        "chicken", "whole_chicken", "poultry" -> "chicken"
+        "matumbo", "liver", "tripe", "offal" -> "matumbo"
+        "pork", "pork_chops", "bacon" -> "pork"
+        else -> "beef"
+    }
+
     fun inferIconKey(meatName: String): String {
         val lower = meatName.trim().lowercase(Locale.ROOT)
         return when {

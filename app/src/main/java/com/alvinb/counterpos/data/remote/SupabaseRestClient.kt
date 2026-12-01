@@ -773,8 +773,58 @@ class SupabaseRestClient(context: Context) {
     suspend fun butcheryConfig(shopId: String): JSONObject? =
         query("butchery_config?select=*&shop_id=eq.$shopId&limit=1").optJSONObject(0)
 
-    suspend fun butcheryCuts(shopId: String): JSONArray =
-        query("butchery_cuts?select=*&shop_id=eq.$shopId&order=sort_order.asc,name.asc")
+    suspend fun butcheryCuts(shopId: String): JSONArray {
+        val rows = query("butchery_cuts?select=*&shop_id=eq.$shopId&order=sort_order.asc,name.asc")
+        val rowsToSign = mutableListOf<Pair<JSONObject, String>>()
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            val path = row.optNullableString("photo_path")?.trim()?.trimStart('/')
+            if (path != null) {
+                val cached = signedPhotoUrlCache[path]
+                if (cached != null) {
+                    row.put("photo_url", cached)
+                } else {
+                    rowsToSign += row to path
+                }
+            }
+        }
+        if (rowsToSign.isNotEmpty()) {
+            coroutineScope {
+                rowsToSign.map { (row, path) ->
+                    async {
+                        runCatching { signedProductPhotoUrl(path) }
+                            .getOrNull()
+                            ?.let { url ->
+                                signedPhotoUrlCache[path] = url
+                                row.put("photo_url", url)
+                            }
+                    }
+                }.awaitAll()
+            }
+        }
+        return rows
+    }
+
+    suspend fun uploadButcheryCutPhoto(
+        shopId: String,
+        cutId: String,
+        bytes: ByteArray,
+        contentType: String,
+        extension: String
+    ): String = withContext(Dispatchers.IO) {
+        require(bytes.isNotEmpty()) { "The selected photo is empty." }
+        val safeCutId = cutId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+            .take(64).ifBlank { "meat" }
+        val objectPath = "$shopId/butchery/${safeCutId}_${UUID.randomUUID()}.$extension"
+        requestBinary(
+            "/storage/v1/object/product-photos/$objectPath",
+            "POST",
+            bytes,
+            contentType,
+            mapOf("x-upsert" to "true")
+        )
+        objectPath
+    }
 
     suspend fun butcherySales(shopId: String): JSONArray = query(
         "butchery_sales?select=*&shop_id=eq.$shopId&order=created_at.desc,id.desc&limit=1000"
@@ -800,9 +850,8 @@ class SupabaseRestClient(context: Context) {
             .put("_enabled_categories", enabledCategories)
     )
 
-    suspend fun upsertButcheryCut(cut: JSONObject): JSONObject = rpcObject(
-        "upsert_butchery_cut",
-        JSONObject()
+    suspend fun upsertButcheryCut(cut: JSONObject): JSONObject {
+        val params = JSONObject()
             .put("_shop", cut.optString("shop_id"))
             .put("_id", cut.optString("id"))
             .put("_name", cut.optString("name"))
@@ -813,7 +862,12 @@ class SupabaseRestClient(context: Context) {
             .put("_icon_key", cut.optString("icon_key", "beef"))
             .put("_active", cut.optBoolean("active", true))
             .put("_sort_order", cut.optInt("sort_order"))
-    )
+            .put("_clear_photo", cut.optBoolean("clear_photo", false))
+        cut.optNullableString("photo_path")?.let { path ->
+            params.put("_photo_path", path)
+        } ?: params.put("_photo_path", JSONObject.NULL)
+        return rpcObject("upsert_butchery_cut", params)
+    }
 
     suspend fun updateButcheryMeatPrice(shopId: String, meatName: String, pricePerKgKsh: Int): Int =
         rpcInt("update_butchery_meat_price", JSONObject()

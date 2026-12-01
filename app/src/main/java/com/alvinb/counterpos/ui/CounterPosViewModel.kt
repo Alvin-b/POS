@@ -231,7 +231,11 @@ data class CounterPosUiState(
     // Butchery Add-On Workspace
     val isButcheryWorkspaceOpen: Boolean = false,
     val butcheryTab: ButcheryTab = ButcheryTab.SELL,
-    val isButcheryStationDevice: Boolean = false
+    val isButcheryStationDevice: Boolean = false,
+
+    // Sign-out lifecycle
+    val isSigningOut: Boolean = false,
+    val pendingSignOutCount: Int? = null
 )
 
 internal fun CounterPosUiState.activeTableIdForSale(): String? =
@@ -867,21 +871,53 @@ class CounterPosViewModel(
             .onFailure { error -> _uiState.update { it.copy(startupError = error.message ?: "Could not open business") } }
     }
 
-    fun signOut() = viewModelScope.launch {
+    fun signOut(force: Boolean = false) = viewModelScope.launch {
+        if (_uiState.value.isSigningOut) return@launch
+        _uiState.update { it.copy(isSigningOut = true, actionError = null) }
         pendingButcheryStationName = ""
         isApprovingQrChallenge = false
-        repository.signOut()
-        _uiState.update {
-            it.copy(
-                isButcheryWorkspaceOpen = false,
-                isStaffManagementOpen = false,
-                isTeamPanelOpen = false,
-                adminEnrollmentCredential = null,
-                startupError = null,
-                actionError = null,
-                notice = null
-            )
-        }
+        runCatching { repository.signOut(force = force) }
+            .onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isButcheryWorkspaceOpen = false,
+                        isButcheryStationDevice = false,
+                        isStaffManagementOpen = false,
+                        isTeamPanelOpen = false,
+                        isScannerOpen = false,
+                        isSyncRecoveryOpen = false,
+                        isSigningOut = false,
+                        pendingSignOutCount = null,
+                        adminEnrollmentCredential = null,
+                        startupError = null,
+                        actionError = null,
+                        notice = null
+                    )
+                }
+            }
+            .onFailure { error ->
+                val pendingCount = runCatching { repository.pendingSignOutChangeCount() }.getOrDefault(0)
+                if (pendingCount > 0 && !force) {
+                    _uiState.update {
+                        it.copy(
+                            isSigningOut = false,
+                            pendingSignOutCount = pendingCount
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isSigningOut = false,
+                            pendingSignOutCount = null,
+                            actionError = error.message ?: "Could not sign out right now. Please try again."
+                        )
+                    }
+                }
+            }
+    }
+
+    fun dismissPendingSignOutPrompt() = _uiState.update {
+        it.copy(pendingSignOutCount = null)
     }
 
     fun clearStartupError() = _uiState.update { it.copy(startupError = null) }
@@ -3222,11 +3258,35 @@ class CounterPosViewModel(
         }
     }
 
+    fun updateButcheryCutImage(
+        cutId: String,
+        iconKey: String,
+        photoUri: String?
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                repository.updateButcheryCutImage(
+                    cutId = cutId,
+                    iconKey = iconKey,
+                    photoUri = photoUri
+                )
+            }.onSuccess { updated ->
+                if (updated) {
+                    _uiState.update { it.copy(notice = "Updated meat image", actionError = null) }
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(actionError = err.message ?: "Failed to update meat image.") }
+            }
+        }
+    }
+
     fun addButcheryCut(
         name: String,
         pricePerKgKsh: Int,
         buyingPricePerKgKsh: Int = 0,
-        stockKg: Double = 0.0
+        stockKg: Double = 0.0,
+        iconKey: String = com.alvinb.counterpos.data.butchery.ButcheryPricing.inferIconKey(name),
+        photoUri: String? = null
     ) {
         val shopId = session.value.activeBusiness?.shopId ?: return
         viewModelScope.launch {
@@ -3236,7 +3296,9 @@ class CounterPosViewModel(
                     name = name,
                     pricePerKgKsh = pricePerKgKsh,
                     buyingPricePerKgKsh = buyingPricePerKgKsh,
-                    stockKg = stockKg
+                    stockKg = stockKg,
+                    iconKey = iconKey,
+                    photoUri = photoUri
                 )
             }.onSuccess {
                 _uiState.update { it.copy(notice = "Added ${name.trim()} to Butchery", actionError = null) }

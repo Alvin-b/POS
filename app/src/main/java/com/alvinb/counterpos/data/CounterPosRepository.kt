@@ -1126,10 +1126,30 @@ class CounterPosRepository(
         }
     }
 
-    suspend fun signOut() = withContext(Dispatchers.IO) {
-        val pending = dao.outboxCountAll() + dao.getPendingRemoteSales().size
-        check(pending == 0) { "Connect to the internet so the pending POS changes can sync before signing out." }
-        clearLocalSession()
+    suspend fun pendingSignOutChangeCount(): Int = withContext(Dispatchers.IO) {
+        dao.outboxCountAll() + dao.getPendingRemoteSales().size
+    }
+
+    suspend fun signOut(force: Boolean = false) = withContext(Dispatchers.IO) {
+        if (!force) {
+            val initialPending = dao.outboxCountAll() + dao.getPendingRemoteSales().size
+            if (initialPending > 0) {
+                runCatching {
+                    syncPendingOutbox(refreshSnapshot = false)
+                    uploadPendingLocalSales()
+                }
+            }
+            val remaining = dao.outboxCountAll() + dao.getPendingRemoteSales().size
+            check(remaining == 0) {
+                "Connect to the internet so the $remaining pending POS change${if (remaining == 1) "" else "s"} can sync before signing out."
+            }
+        } else {
+            dao.clearAllOutbox()
+            dao.clearPendingTransactionLogs()
+            dao.clearPendingLocalSales()
+            dao.clearTenantCache()
+        }
+        clearLocalSession(allowPendingOutbox = force)
     }
 
     suspend fun adminBusinesses(): List<AdminBusiness> = withContext(Dispatchers.IO) {
@@ -2105,11 +2125,25 @@ class CounterPosRepository(
                 updatedAt = parseTimestamp(row.optString("updated_at"))
             )
         }
+        val localCutsById = localCuts.associateBy { it.id }
         val remoteCuts = buildList {
             for (index in 0 until cutRows.length()) {
                 val row = cutRows.optJSONObject(index) ?: continue
+                val id = row.optString("id")
+                val localCut = localCutsById[id]
+                val remotePhotoPath = row.optNullableString("photo_path")
+                val remotePhotoUrl = row.optNullableString("photo_url")
+                val resolvedPhotoUri = when {
+                    remotePhotoPath == null -> {
+                        deleteLocalButcheryCutPhoto(shopId, id)
+                        null
+                    }
+                    remotePhotoPath == localCut?.photoPath && isReadableLocalPhotoUri(localCut.photoUri) ->
+                        localCut.photoUri
+                    else -> remotePhotoUrl
+                }
                 add(ButcheryCutEntity(
-                    id = row.optString("id"),
+                    id = id,
                     shopId = shopId,
                     name = row.optString("name"),
                     category = row.optString("category", ""),
@@ -2118,7 +2152,9 @@ class CounterPosRepository(
                     stockGrams = row.optInt("stock_grams"),
                     iconKey = row.optString("icon_key", "beef"),
                     active = row.optBoolean("active", true),
-                    sortOrder = row.optInt("sort_order")
+                    sortOrder = row.optInt("sort_order"),
+                    photoUri = resolvedPhotoUri,
+                    photoPath = remotePhotoPath
                 ))
             }
         }.filter { it.id.isNotBlank() }
@@ -2189,7 +2225,6 @@ class CounterPosRepository(
             remoteConfig != null -> remoteConfig
             else -> localConfig
         }
-        val localCutsById = localCuts.associateBy { it.id }
         val effectiveCuts = if (remoteCuts.isNotEmpty()) {
             val merged = remoteCuts.map { remoteCut ->
                 val localCut = localCutsById[remoteCut.id]
@@ -3036,7 +3071,23 @@ class CounterPosRepository(
                                 paymentMethods = payload.optJSONArray("payment_methods") ?: JSONArray(),
                                 enabledCategories = payload.optJSONArray("enabled_categories") ?: JSONArray()
                             )
-                            "butchery_upsert_cut" -> remote.upsertButcheryCut(payload)
+                            "butchery_upsert_cut" -> {
+                                val cutId = payload.optString("id")
+                                val localPhotoUri = payload.optNullableString("local_photo_uri")
+                                if (localPhotoUri != null && payload.optNullableString("photo_path") == null && isReadableLocalPhotoUri(localPhotoUri)) {
+                                    val (bytes, contentType, extension) = readPhotoBytesWithMime(localPhotoUri)
+                                    val uploadedPath = remote.uploadButcheryCutPhoto(
+                                        shopId = item.shopId,
+                                        cutId = cutId,
+                                        bytes = bytes,
+                                        contentType = contentType,
+                                        extension = extension
+                                    )
+                                    payload.put("photo_path", uploadedPath)
+                                    dao.updateButcheryCutPhotoPath(cutId, uploadedPath)
+                                }
+                                remote.upsertButcheryCut(payload)
+                            }
                             "butchery_update_meat_price" -> JSONObject().put(
                                 "updated_count",
                                 remote.updateButcheryMeatPrice(
@@ -3358,13 +3409,15 @@ class CounterPosRepository(
         return emptyMap()
     }
 
-    private suspend fun clearLocalSession() {
+    private suspend fun clearLocalSession(allowPendingOutbox: Boolean = false) {
         realtime.stop()
         realtimeRefreshJob?.cancel()
         startupSyncJob?.cancel()
         cachedCatalogRows = null
         lastSyncCompletedAt.set(0L)
-        check(dao.outboxCountAll() == 0) { "Cannot clear local POS data while changes are waiting to sync." }
+        if (!allowPendingOutbox) {
+            check(dao.outboxCountAll() == 0) { "Cannot clear local POS data while changes are waiting to sync." }
+        }
         activeBusiness = null
         account = null
         _serviceCounters.value = emptyList()
@@ -3525,7 +3578,7 @@ class CounterPosRepository(
         val cut = dao.getButcheryCutById(cutId) ?: return@withContext false
         val safeBuyingPrice = buyingPricePerKgKsh.coerceAtLeast(0)
         val grams = (stockKg.coerceAtLeast(0.0) * 1000.0).toInt()
-        val iconKey = ButcheryPricing.inferIconKey(cleanName)
+        val iconKey = cut.iconKey.ifBlank { ButcheryPricing.inferIconKey(cleanName) }
         val updated = dao.updateButcheryCutDetails(
             cutId = cutId,
             name = cleanName,
@@ -3597,13 +3650,77 @@ class CounterPosRepository(
         updated
     }
 
+    suspend fun updateButcheryCutImage(
+        cutId: String,
+        iconKey: String,
+        photoUri: String?
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cut = dao.getButcheryCutById(cutId) ?: return@withContext false
+        val normalizedIcon = ButcheryPricing.normalizeIconKey(iconKey)
+        val trimmedPhoto = photoUri?.trim()?.takeIf(String::isNotBlank)
+        val resolvedPhotoUri: String?
+        val resolvedPhotoPath: String?
+        val clearPhoto: Boolean
+        val localPhotoForSync: String?
+
+        when {
+            trimmedPhoto == null -> {
+                deleteLocalButcheryCutPhoto(cut.shopId, cutId)
+                resolvedPhotoUri = null
+                resolvedPhotoPath = null
+                clearPhoto = true
+                localPhotoForSync = null
+            }
+            trimmedPhoto == cut.photoUri -> {
+                resolvedPhotoUri = cut.photoUri
+                resolvedPhotoPath = cut.photoPath
+                clearPhoto = false
+                localPhotoForSync = cut.photoUri.takeIf { it.startsWith("file://") && cut.photoPath == null }
+            }
+            else -> {
+                val persisted = persistButcheryCutPhoto(cut.shopId, cutId, trimmedPhoto)
+                resolvedPhotoUri = persisted
+                resolvedPhotoPath = null
+                clearPhoto = false
+                localPhotoForSync = persisted
+            }
+        }
+
+        val updated = dao.updateButcheryCutImage(
+            cutId = cutId,
+            iconKey = normalizedIcon,
+            photoUri = resolvedPhotoUri,
+            photoPath = resolvedPhotoPath
+        ) == 1
+
+        if (updated) {
+            val nextCut = cut.copy(
+                iconKey = normalizedIcon,
+                photoUri = resolvedPhotoUri,
+                photoPath = resolvedPhotoPath
+            )
+            enqueueButcheryOutbox(
+                shopId = cut.shopId,
+                kind = "butchery_upsert_cut",
+                payload = butcheryCutPayload(
+                    cut = nextCut,
+                    localPhotoUri = localPhotoForSync,
+                    clearPhoto = clearPhoto
+                ),
+                summary = "Update ${cut.name} image"
+            )
+        }
+        updated
+    }
+
     suspend fun addButcheryCut(
         shopId: String,
         name: String,
         pricePerKgKsh: Int,
         buyingPricePerKgKsh: Int = 0,
         stockKg: Double = 0.0,
-        iconKey: String = ButcheryPricing.inferIconKey(name)
+        iconKey: String = ButcheryPricing.inferIconKey(name),
+        photoUri: String? = null
     ) = withContext(Dispatchers.IO) {
         val cleanName = name.trim()
         require(cleanName.isNotEmpty()) { "Enter a meat name." }
@@ -3611,17 +3728,24 @@ class CounterPosRepository(
         val currentCount = dao.getButcheryCutCount(shopId)
         val grams = (stockKg.coerceAtLeast(0.0) * 1000.0).toInt()
         val safeBuyingPrice = buyingPricePerKgKsh.coerceAtLeast(0)
+        val cutId = "${shopId}_cut_${UUID.randomUUID().toString().take(8)}"
+        val persistedPhoto = photoUri?.trim()?.takeIf(String::isNotBlank)?.let { raw ->
+            persistButcheryCutPhoto(shopId, cutId, raw)
+        }
         val cut = ButcheryCutEntity(
-            id = "${shopId}_cut_${UUID.randomUUID().toString().take(8)}",
+            id = cutId,
             shopId = shopId,
             name = cleanName,
             category = "",
             pricePerKgKsh = pricePerKgKsh,
             buyingPricePerKgKsh = safeBuyingPrice,
             stockGrams = grams,
-            iconKey = iconKey.ifBlank { ButcheryPricing.inferIconKey(cleanName) },
+            iconKey = iconKey.ifBlank { ButcheryPricing.inferIconKey(cleanName) }
+                .let(ButcheryPricing::normalizeIconKey),
             active = true,
-            sortOrder = currentCount + 1
+            sortOrder = currentCount + 1,
+            photoUri = persistedPhoto,
+            photoPath = null
         )
         dao.upsertButcheryCut(cut)
         // Automatically enable the newly added meat name in shop selection so it displays on Quick Sale
@@ -3654,7 +3778,7 @@ class CounterPosRepository(
         enqueueButcheryOutbox(
             shopId = shopId,
             kind = "butchery_upsert_cut",
-            payload = butcheryCutPayload(cut),
+            payload = butcheryCutPayload(cut, localPhotoUri = persistedPhoto),
             summary = "Add Butchery meat: $cleanName"
         )
     }
@@ -3752,7 +3876,11 @@ class CounterPosRepository(
         triggerBackgroundSync(triggerSource = kind)
     }
 
-    private fun butcheryCutPayload(cut: ButcheryCutEntity): JSONObject = JSONObject()
+    private fun butcheryCutPayload(
+        cut: ButcheryCutEntity,
+        localPhotoUri: String? = cut.photoUri?.takeIf { it.startsWith("file://") && cut.photoPath.isNullOrBlank() },
+        clearPhoto: Boolean = false
+    ): JSONObject = JSONObject()
         .put("shop_id", cut.shopId)
         .put("id", cut.id)
         .put("name", cut.name)
@@ -3763,6 +3891,94 @@ class CounterPosRepository(
         .put("icon_key", cut.iconKey)
         .put("active", cut.active)
         .put("sort_order", cut.sortOrder)
+        .put("clear_photo", clearPhoto)
+        .apply {
+            cut.photoPath?.takeIf(String::isNotBlank)?.let { put("photo_path", it) }
+            localPhotoUri?.takeIf(String::isNotBlank)?.let { put("local_photo_uri", it) }
+        }
+
+    private suspend fun persistButcheryCutPhoto(shopId: String, cutId: String, source: String): String =
+        withContext(Dispatchers.IO) {
+            val sourceUri = Uri.parse(source)
+            val extension = when {
+                source.endsWith(".png", ignoreCase = true) -> "png"
+                source.endsWith(".webp", ignoreCase = true) -> "webp"
+                context.contentResolver.getType(sourceUri)?.lowercase(Locale.ROOT) == "image/png" -> "png"
+                context.contentResolver.getType(sourceUri)?.lowercase(Locale.ROOT) == "image/webp" -> "webp"
+                else -> "jpg"
+            }
+            val safeShopId = shopId.filter { it.isLetterOrDigit() || it == '-' }.ifBlank { "shop" }
+            val safeCutId = cutId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+                .take(64).ifBlank { "meat" }
+            val photoDir = File(context.filesDir, "butchery-photos/$safeShopId")
+            if (!photoDir.exists() && !photoDir.mkdirs()) {
+                throw IOException("Could not save the selected meat photo.")
+            }
+            val destination = File(photoDir, "${safeCutId}_${UUID.randomUUID()}.$extension")
+            val input = if (sourceUri.scheme == "file" && !sourceUri.path.isNullOrBlank()) {
+                File(sourceUri.path!!).inputStream()
+            } else {
+                context.contentResolver.openInputStream(sourceUri)
+            } ?: throw IOException("Could not read the selected meat photo. Choose it again and retry.")
+            try {
+                input.use { sourceStream ->
+                    destination.outputStream().use { targetStream -> sourceStream.copyTo(targetStream) }
+                }
+            } catch (error: Exception) {
+                destination.delete()
+                throw error
+            }
+            // Remove older local files for this cut so stale photos don't linger
+            photoDir.listFiles()?.forEach { old ->
+                if (old.isFile && old.name != destination.name && old.name.startsWith("${safeCutId}_")) {
+                    old.delete()
+                }
+            }
+            Uri.fromFile(destination).toString()
+        }
+
+    private fun deleteLocalButcheryCutPhoto(shopId: String, cutId: String) {
+        val safeShopId = shopId.filter { it.isLetterOrDigit() || it == '-' }.ifBlank { "shop" }
+        val safeCutId = cutId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+            .take(64).ifBlank { "meat" }
+        val photoDir = File(context.filesDir, "butchery-photos/$safeShopId")
+        photoDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.startsWith("${safeCutId}_")) {
+                file.delete()
+            }
+        }
+    }
+
+    private fun isReadableLocalPhotoUri(uriString: String?): Boolean {
+        if (uriString.isNullOrBlank()) return false
+        if (!uriString.startsWith("file://")) return false
+        val path = Uri.parse(uriString).path ?: return false
+        return File(path).let { it.isFile && it.length() > 0L }
+    }
+
+    private suspend fun readPhotoBytesWithMime(uriString: String): Triple<ByteArray, String, String> =
+        withContext(Dispatchers.IO) {
+            val uri = Uri.parse(uriString)
+            val ext = when {
+                uriString.endsWith(".png", ignoreCase = true) -> "png"
+                uriString.endsWith(".webp", ignoreCase = true) -> "webp"
+                context.contentResolver.getType(uri)?.lowercase(Locale.ROOT) == "image/png" -> "png"
+                context.contentResolver.getType(uri)?.lowercase(Locale.ROOT) == "image/webp" -> "webp"
+                else -> "jpg"
+            }
+            val mime = when (ext) {
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                else -> "image/jpeg"
+            }
+            val stream = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                File(uri.path!!).inputStream()
+            } else {
+                context.contentResolver.openInputStream(uri)
+            } ?: throw IOException("Could not read saved meat photo.")
+            val bytes = stream.use { it.readBytes() }
+            Triple(bytes, mime, ext)
+        }
 
     private suspend fun pushButcheryCut(cut: ButcheryCutEntity) {
         remote.upsertButcheryCut(butcheryCutPayload(cut))

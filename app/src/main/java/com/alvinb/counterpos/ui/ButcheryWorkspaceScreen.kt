@@ -20,16 +20,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -93,7 +99,13 @@ fun ButcheryWorkspaceScreen(
     isStandaloneStation: Boolean = false,
     onSignOut: (() -> Unit)? = null,
     actionError: String? = null,
-    onClearActionError: () -> Unit = {}
+    onClearActionError: () -> Unit = {},
+    onUpdateCutImage: (cutId: String, iconKey: String, photoUri: String?) -> Unit = { _, _, _ -> },
+    onAddCutWithImage: ((name: String, pricePerKgKsh: Int, buyingPricePerKgKsh: Int, stockKg: Double, iconKey: String, photoUri: String?) -> Unit)? = null,
+    pendingSignOutCount: Int? = null,
+    onRetryPendingSignOut: () -> Unit = {},
+    onForceSignOut: () -> Unit = {},
+    onDismissPendingSignOut: () -> Unit = {}
 ) {
     var requestedSettingsTab by rememberSaveable { mutableStateOf(ButcherySettingsTab.STATION.name) }
 
@@ -303,12 +315,78 @@ fun ButcheryWorkspaceScreen(
                     onUpdateCutDetails = onUpdateCutDetails,
                     onToggleCutActive = onToggleCutActive,
                     onAddCut = onAddCut,
+                    onUpdateCutImage = onUpdateCutImage,
+                    onAddCutWithImage = onAddCutWithImage,
                     onOpenButcheryEnrollment = onOpenButcheryEnrollment
                 )
             }
         }
     }
     }
+
+    PendingSignOutAlertDialog(
+        pendingCount = pendingSignOutCount,
+        onRetry = onRetryPendingSignOut,
+        onForceSignOut = onForceSignOut,
+        onDismiss = onDismissPendingSignOut
+    )
+}
+
+@Composable
+internal fun PendingSignOutAlertDialog(
+    pendingCount: Int?,
+    onRetry: () -> Unit,
+    onForceSignOut: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (pendingCount == null || pendingCount <= 0) return
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Logout,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error
+            )
+        },
+        title = {
+            Text(
+                text = "Unsynced changes pending",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = "$pendingCount local change${if (pendingCount == 1) "" else "s"} haven't synced to the server yet. Retry syncing first, or sign out anyway and discard local unsynced changes on this device.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(
+                    onClick = onRetry,
+                    modifier = Modifier.testTag("pending_sign_out_retry_button")
+                ) {
+                    Text("Retry Sync")
+                }
+                Button(
+                    onClick = onForceSignOut,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("pending_sign_out_force_button")
+                ) {
+                    Text("Sign Out Anyway", fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable

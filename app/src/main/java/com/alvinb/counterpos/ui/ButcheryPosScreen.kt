@@ -67,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +75,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.alvinb.counterpos.R
 import com.alvinb.counterpos.data.butchery.ButcheryEntryMode
 import com.alvinb.counterpos.data.butchery.ButcheryPricing
@@ -132,6 +135,37 @@ internal fun butcheryDrawableRes(iconKey: String): Int = when (iconKey.lowercase
     "matumbo" -> R.drawable.img_butchery_matumbo
     "pork" -> R.drawable.img_butchery_pork
     else -> R.drawable.img_butchery_beef
+}
+
+@Composable
+internal fun ButcheryCutImage(
+    iconKey: String,
+    photoUri: String?,
+    contentDescription: String,
+    modifier: Modifier = Modifier
+) {
+    val fallbackPainter = painterResource(id = butcheryDrawableRes(iconKey))
+    val cleanUri = photoUri?.trim()?.takeIf(String::isNotBlank)
+    if (cleanUri != null) {
+        AsyncImage(
+            model = ImageRequest.Builder(LocalContext.current)
+                .data(cleanUri)
+                .crossfade(true)
+                .build(),
+            contentDescription = contentDescription,
+            placeholder = fallbackPainter,
+            error = fallbackPainter,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        Image(
+            painter = fallbackPainter,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    }
 }
 
 @Composable
@@ -305,7 +339,7 @@ fun ButcheryPosScreen(
                         tint = Color.White
                     )
                 }
-                if (isStandaloneStation && onSignOut != null) {
+                if (onSignOut != null) {
                     IconButton(
                         onClick = { showSignOutConfirm = true },
                         modifier = Modifier.testTag("butchery_sign_out_button")
@@ -921,10 +955,10 @@ private fun ButcheryCutTile(
                     ),
                     modifier = Modifier.size(56.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = butcheryDrawableRes(cut.iconKey)),
+                    ButcheryCutImage(
+                        iconKey = cut.iconKey,
+                        photoUri = cut.photoUri,
                         contentDescription = cut.name,
-                        contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(RoundedCornerShape(12.dp))

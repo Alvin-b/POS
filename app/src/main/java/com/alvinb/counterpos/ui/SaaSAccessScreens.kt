@@ -209,6 +209,12 @@ fun CounterPosApp(
                 onSignOut = viewModel::signOut
             )
         }
+        PendingSignOutAlertDialog(
+            pendingCount = state.pendingSignOutCount,
+            onRetry = { viewModel.signOut(force = false) },
+            onForceSignOut = { viewModel.signOut(force = true) },
+            onDismiss = viewModel::dismissPendingSignOutPrompt
+        )
     }
 }
 
