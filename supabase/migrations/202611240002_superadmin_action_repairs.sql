@@ -36,7 +36,9 @@ ON CONFLICT (id) DO NOTHING;
 ALTER TABLE public.platform_billing_settings ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.platform_billing_settings FROM PUBLIC, anon, authenticated;
 
-CREATE OR REPLACE FUNCTION public.admin_get_platform_billing_settings()
+DROP FUNCTION IF EXISTS public.admin_get_platform_billing_settings();
+
+CREATE FUNCTION public.admin_get_platform_billing_settings()
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -57,7 +59,9 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.admin_update_platform_billing_settings(
+DROP FUNCTION IF EXISTS public.admin_update_platform_billing_settings(integer, integer);
+
+CREATE FUNCTION public.admin_update_platform_billing_settings(
   p_trial_duration_days integer,
   p_subscription_price_ksh integer
 )
@@ -96,6 +100,8 @@ END;
 $$;
 
 -- The client uses this RPC for Suspend/Reopen/Close actions.
+DROP FUNCTION IF EXISTS public.admin_set_business_status(uuid, text, text);
+
 CREATE OR REPLACE FUNCTION public.admin_set_business_status(
   _shop uuid,
   _status text,
@@ -143,6 +149,8 @@ $$;
 -- The client uses this RPC for the instant payment lock shown in the billing
 -- sheet. The lock is separate from subscription_status so it can be removed
 -- without changing the subscription dates.
+DROP FUNCTION IF EXISTS public.admin_set_shop_payment_lock(uuid, boolean, integer, text);
+
 CREATE OR REPLACE FUNCTION public.admin_set_shop_payment_lock(
   p_shop_id uuid,
   p_locked boolean,
@@ -199,6 +207,8 @@ $$;
 
 -- Recreate this exact signature so PostgREST can resolve the Android request
 -- even when the earlier subscription migration was skipped.
+DROP FUNCTION IF EXISTS public.admin_update_shop_subscription(uuid, integer, timestamptz, text, integer, timestamptz, text);
+
 CREATE OR REPLACE FUNCTION public.admin_update_shop_subscription(
   p_shop_id uuid,
   p_price_ksh integer DEFAULT NULL,

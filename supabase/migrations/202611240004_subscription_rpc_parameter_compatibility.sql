@@ -10,7 +10,9 @@ ALTER TABLE public.shops
   ADD COLUMN IF NOT EXISTS trial_ends_at timestamptz,
   ADD COLUMN IF NOT EXISTS custom_billing_note text;
 
-CREATE OR REPLACE FUNCTION public.admin_update_shop_subscription(
+DROP FUNCTION IF EXISTS public.admin_update_shop_subscription(uuid, integer, timestamptz, text, integer, timestamptz, text);
+
+CREATE FUNCTION public.admin_update_shop_subscription(
   p_shop_id uuid,
   p_price_ksh integer DEFAULT NULL,
   p_ends_at timestamptz DEFAULT NULL,
@@ -70,7 +72,9 @@ $$;
 
 -- Exact signature used by the current APK when it updates only price, status,
 -- plan days, and trial end date.
-CREATE OR REPLACE FUNCTION public.admin_update_shop_subscription(
+DROP FUNCTION IF EXISTS public.admin_update_shop_subscription(uuid, integer, text, integer, timestamptz);
+
+CREATE FUNCTION public.admin_update_shop_subscription(
   p_shop_id uuid,
   p_price_ksh integer,
   p_status text,
