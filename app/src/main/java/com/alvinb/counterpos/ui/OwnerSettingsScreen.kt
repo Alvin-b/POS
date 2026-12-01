@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Business
@@ -123,7 +124,8 @@ fun OwnerSettingsScreen(
     onOpenButcheryWorkspace: (ButcheryTab) -> Unit = {},
     onOpenButcheryEnrollment: () -> Unit = {},
     onOpenStaffManagement: () -> Unit = {},
-    onOpenSubscription: () -> Unit = {}
+    onOpenSubscription: () -> Unit = {},
+    onSignOut: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onClose)
     val ownerCanEdit = role.equals("owner", ignoreCase = true)
@@ -162,6 +164,7 @@ fun OwnerSettingsScreen(
     var editingCounterId by remember { mutableStateOf<String?>(null) }
     var editingCounterName by remember { mutableStateOf("") }
     var counterPendingDeletion by remember { mutableStateOf<ServiceCounter?>(null) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
 
     val waiters = remember(state.employeeMembers) {
         state.employeeMembers
@@ -240,7 +243,23 @@ fun OwnerSettingsScreen(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
+                        if (onSignOut != null) {
+                            Spacer(Modifier.width(4.dp))
+                            IconButton(
+                                onClick = { showSignOutConfirm = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("owner_settings_top_sign_out_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Logout,
+                                    contentDescription = "Sign out",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        } else {
+                            Spacer(Modifier.width(8.dp))
+                        }
                     }
 
                     val indicatorColor = if (selectedTab == OwnerSettingsTab.BUTCHERY) {
@@ -331,7 +350,8 @@ fun OwnerSettingsScreen(
                             onBusinessNameSave = onBusinessNameSave,
                             onLoadMembers = onLoadMembers,
                             onOpenStaffManagement = onOpenStaffManagement,
-                            onOpenSubscription = onOpenSubscription
+                            onOpenSubscription = onOpenSubscription,
+                            onRequestSignOut = onSignOut?.let { { showSignOutConfirm = true } }
                         )
                     }
 
@@ -500,6 +520,49 @@ fun OwnerSettingsScreen(
             }
         )
     }
+
+    if (showSignOutConfirm && onSignOut != null) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Logout,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = {
+                Text("Sign out of CounterPOS?", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    "You will return to the sign-in screen on this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutConfirm = false
+                        onSignOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("owner_settings_confirm_sign_out_button")
+                ) {
+                    Text("Sign Out", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -515,7 +578,8 @@ private fun OwnerGeneralTab(
     onBusinessNameSave: (String) -> Unit,
     onLoadMembers: () -> Unit,
     onOpenStaffManagement: () -> Unit,
-    onOpenSubscription: () -> Unit
+    onOpenSubscription: () -> Unit,
+    onRequestSignOut: (() -> Unit)? = null
 ) {
     SettingsCard {
         Row(
@@ -680,6 +744,27 @@ private fun OwnerGeneralTab(
             ) {
                 Text("Renew", fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
+        }
+    }
+
+    if (onRequestSignOut != null) {
+        OutlinedButton(
+            onClick = onRequestSignOut,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("owner_settings_sign_out_button")
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Logout,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Sign Out", fontWeight = FontWeight.SemiBold)
         }
     }
 }

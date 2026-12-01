@@ -49,6 +49,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
@@ -341,7 +342,7 @@ fun CounterPosWorkspace(
             ownerCanEdit = isOwnerOrManager || isButcheryStation,
             canToggleModuleEnabled = isOwnerOrManager,
             isStandaloneStation = isButcheryStation,
-            onSignOut = if (isButcheryStation) ({ viewModel.signOut() }) else null,
+            onSignOut = { viewModel.signOut() },
             notice = state.notice,
             onClearNotice = viewModel::clearNotice,
             actionError = state.actionError,
@@ -355,8 +356,14 @@ fun CounterPosWorkspace(
             onUpdateCutDetails = viewModel::updateButcheryCutDetails,
             onToggleCutActive = viewModel::setButcheryCutActive,
             onAddCut = viewModel::addButcheryCut,
+            onUpdateCutImage = viewModel::updateButcheryCutImage,
+            onAddCutWithImage = viewModel::addButcheryCut,
             onRecordSale = viewModel::recordButcherySale,
             onUndoLastSale = viewModel::undoLatestButcherySale,
+            pendingSignOutCount = state.pendingSignOutCount,
+            onRetryPendingSignOut = { viewModel.signOut(force = false) },
+            onForceSignOut = { viewModel.signOut(force = true) },
+            onDismissPendingSignOut = viewModel::dismissPendingSignOutPrompt,
             onOpenButcheryEnrollment = if (!isButcheryStation && role.equals("owner", ignoreCase = true)) {
                 {
                     viewModel.closeButcheryWorkspace()
@@ -366,6 +373,8 @@ fun CounterPosWorkspace(
         )
         return
     }
+
+    var showSignOutConfirm by remember { mutableStateOf(false) }
 
     BackHandler {
         when {
@@ -429,7 +438,8 @@ fun CounterPosWorkspace(
                     onCounterSelect = viewModel::selectCounter,
                     onSyncData = { viewModel.synchronizeData(showNotice = true) },
                     isButcheryEnabled = butcheryConfig?.enabled == true,
-                    onOpenButchery = { viewModel.openButcheryWorkspace(ButcheryTab.SELL) }
+                    onOpenButchery = { viewModel.openButcheryWorkspace(ButcheryTab.SELL) },
+                    onSignOut = { showSignOutConfirm = true }
                 )
                 if (!state.isOnline) {
                     Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
@@ -1157,10 +1167,56 @@ fun CounterPosWorkspace(
                 onOpenSubscription = {
                     viewModel.closeTeamPanel()
                     viewModel.openSubscriptionModal()
+                },
+                onSignOut = {
+                    viewModel.closeTeamPanel()
+                    viewModel.signOut()
                 }
             )
         }
     }
+
+    if (showSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Logout,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Sign out of CounterPOS?", fontWeight = FontWeight.Bold) },
+            text = { Text("You will return to the sign-in screen on this device.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutConfirm = false
+                        viewModel.signOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_sign_out_button")
+                ) {
+                    Text("Sign Out", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    PendingSignOutAlertDialog(
+        pendingCount = state.pendingSignOutCount,
+        onRetry = { viewModel.signOut(force = false) },
+        onForceSignOut = { viewModel.signOut(force = true) },
+        onDismiss = viewModel::dismissPendingSignOutPrompt
+    )
 
     if (state.isStaffManagementOpen && role in setOf("owner", "manager")) {
         Dialog(
@@ -1390,6 +1446,7 @@ private fun LeanTopBar(
     onSyncData: () -> Unit = {},
     isButcheryEnabled: Boolean = false,
     onOpenButchery: () -> Unit = {},
+    onSignOut: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
@@ -1537,14 +1594,15 @@ private fun LeanTopBar(
                     }
                 }
 
+                val actionButtonSize = if (isButcheryEnabled) 34.dp else 38.dp
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     if (isPlatformAdmin) {
                         IconButton(
                             onClick = onExitToAdmin,
-                            modifier = Modifier.size(40.dp).testTag("exit_to_admin_button")
+                            modifier = Modifier.size(actionButtonSize).testTag("exit_to_admin_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Settings,
@@ -1556,15 +1614,15 @@ private fun LeanTopBar(
 
                     IconButton(
                         onClick = onSyncData,
-                        modifier = Modifier.size(40.dp).testTag("sync_refresh_button")
+                        modifier = Modifier.size(actionButtonSize).testTag("sync_refresh_button")
                     ) {
                         if (state.isSyncingData) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         } else {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
                                 contentDescription = "Sync latest data",
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(19.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -1573,7 +1631,7 @@ private fun LeanTopBar(
                     // Search icon button (context-aware: tables on Tables tab, products on Sell/Stock)
                     IconButton(
                         onClick = { onSearchToggle(true) },
-                        modifier = Modifier.size(40.dp).testTag("search_icon_button")
+                        modifier = Modifier.size(actionButtonSize).testTag("search_icon_button")
                     ) {
                         val searchDesc = when (state.tab) {
                             PosTab.TABLES -> "Search tables"
@@ -1583,7 +1641,7 @@ private fun LeanTopBar(
                         Icon(
                             imageVector = Icons.Default.Search,
                             contentDescription = searchDesc,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
 
@@ -1591,13 +1649,13 @@ private fun LeanTopBar(
                     if (state.tab == PosTab.STOCK && canAddNewProduct) {
                         IconButton(
                             onClick = onAddNewProduct,
-                            modifier = Modifier.size(40.dp).testTag("add_product_icon_button")
+                            modifier = Modifier.size(actionButtonSize).testTag("add_product_icon_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Add,
                                 contentDescription = "Add new product",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
@@ -1608,20 +1666,20 @@ private fun LeanTopBar(
                             shape = RoundedCornerShape(18.dp),
                             color = Color(0xFF1F8E4E),
                             modifier = Modifier
-                                .height(36.dp)
+                                .height(34.dp)
                                 .testTag("open_butchery_workspace_button")
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 10.dp)
+                                modifier = Modifier.padding(horizontal = 8.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Scale,
                                     contentDescription = "Open Butchery POS",
                                     tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
-                                Spacer(Modifier.width(4.dp))
+                                Spacer(Modifier.width(3.dp))
                                 Text(
                                     text = "Butchery",
                                     fontSize = 11.sp,
@@ -1633,12 +1691,35 @@ private fun LeanTopBar(
                     }
 
                     if (canManageTeam) {
-                        IconButton(onClick = onManageStaff, modifier = Modifier.size(40.dp).testTag("staff_management_top_button")) {
-                            Icon(Icons.Default.Badge, contentDescription = "Staff Management", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        IconButton(onClick = onManageStaff, modifier = Modifier.size(actionButtonSize).testTag("staff_management_top_button")) {
+                            Icon(
+                                Icons.Default.Badge,
+                                contentDescription = "Staff Management",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
-                        IconButton(onClick = onManageTeam, modifier = Modifier.size(40.dp).testTag("settings_top_button")) {
-                            Icon(Icons.Default.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        IconButton(onClick = onManageTeam, modifier = Modifier.size(actionButtonSize).testTag("settings_top_button")) {
+                            Icon(
+                                Icons.Default.Settings,
+                                contentDescription = "Settings",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
+                    }
+
+                    // Sign Out button (available to all roles: Owner, Manager, Waiter, Clerk)
+                    IconButton(
+                        onClick = onSignOut,
+                        modifier = Modifier.size(actionButtonSize).testTag("top_sign_out_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                            contentDescription = "Sign out",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(19.dp)
+                        )
                     }
 
                     // Barcode Scanner button
@@ -1646,19 +1727,19 @@ private fun LeanTopBar(
                         onClick = onOpenScanner,
                         shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.height(40.dp).testTag("top_scanner_button")
+                        modifier = Modifier.height(38.dp).testTag("top_scanner_button")
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.QrCodeScanner,
                                 contentDescription = "Open scanner",
                                 tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(Modifier.width(5.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
                                 "Scan",
                                 fontSize = 12.sp,

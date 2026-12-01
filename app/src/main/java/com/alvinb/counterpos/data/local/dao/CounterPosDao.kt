@@ -119,6 +119,12 @@ interface CounterPosDao {
     @Query("DELETE FROM sync_outbox WHERE localSaleId = :saleId")
     suspend fun cancelOutboxForSale(saleId: Long): Int
 
+    @Query("DELETE FROM sync_outbox")
+    suspend fun clearAllOutbox()
+
+    @Query("DELETE FROM offline_transaction_logs WHERE status <> 'SYNCED'")
+    suspend fun clearPendingTransactionLogs()
+
     // ---- Offline Transaction Log Queries & Lifecycle ----
     @Query("SELECT * FROM offline_transaction_logs WHERE shopId = :shopId ORDER BY createdAt DESC LIMIT :limit")
     fun observeTransactionLogs(shopId: String, limit: Int = 120): Flow<List<OfflineTransactionLogEntity>>
@@ -339,6 +345,9 @@ interface CounterPosDao {
 
     @Query("DELETE FROM sales")
     suspend fun clearSales()
+
+    @Query("DELETE FROM sales WHERE remoteId IS NULL")
+    suspend fun clearPendingLocalSales()
 
     @Query("DELETE FROM products")
     suspend fun clearProducts()
@@ -862,6 +871,17 @@ interface CounterPosDao {
         stockGrams: Int,
         iconKey: String
     ): Int
+
+    @Query("UPDATE butchery_cuts SET iconKey = :iconKey, photoUri = :photoUri, photoPath = :photoPath WHERE id = :cutId")
+    suspend fun updateButcheryCutImage(
+        cutId: String,
+        iconKey: String,
+        photoUri: String?,
+        photoPath: String?
+    ): Int
+
+    @Query("UPDATE butchery_cuts SET photoPath = :photoPath WHERE id = :cutId")
+    suspend fun updateButcheryCutPhotoPath(cutId: String, photoPath: String?): Int
 
     @Query("UPDATE butchery_cuts SET pricePerKgKsh = :pricePerKgKsh WHERE shopId = :shopId AND lower(name) = lower(:meatName)")
     suspend fun updateCutPricesForMeatName(shopId: String, meatName: String, pricePerKgKsh: Int): Int

@@ -1,9 +1,15 @@
 package com.alvinb.counterpos.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,8 +40,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Scale
@@ -156,6 +164,8 @@ fun ButcherySettingsScreen(
     onSignOut: (() -> Unit)? = null,
     selectedTabOverride: ButcherySettingsTab? = null,
     onSelectedTabChange: ((ButcherySettingsTab) -> Unit)? = null,
+    onUpdateCutImage: (cutId: String, iconKey: String, photoUri: String?) -> Unit = { _, _, _ -> },
+    onAddCutWithImage: ((name: String, pricePerKgKsh: Int, buyingPricePerKgKsh: Int, stockKg: Double, iconKey: String, photoUri: String?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     ButcheryLightTheme {
@@ -194,7 +204,27 @@ fun ButcherySettingsScreen(
         var editPriceInput by remember { mutableStateOf("") }
         var editBuyingPriceInput by remember { mutableStateOf("") }
         var editStockKgInput by remember { mutableStateOf("") }
+        var editIconKey by remember { mutableStateOf("beef") }
+        var editPhotoUri by remember { mutableStateOf<String?>(null) }
+        var quickPhotoTargetCut by remember { mutableStateOf<ButcheryCutEntity?>(null) }
         var showAddCutDialog by remember { mutableStateOf(false) }
+
+        val quickPhotoLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickVisualMedia()
+        ) { uri ->
+            val target = quickPhotoTargetCut
+            quickPhotoTargetCut = null
+            if (uri != null && target != null) {
+                onUpdateCutImage(target.id, target.iconKey, uri.toString())
+            }
+        }
+        val editPhotoLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickVisualMedia()
+        ) { uri ->
+            if (uri != null) {
+                editPhotoUri = uri.toString()
+            }
+        }
 
         val availableMeatChoices = remember(cuts, enabledMeatsDraft) {
             ButcheryPricing.availableMeatChoices(cuts, enabledMeatsDraft)
@@ -407,7 +437,7 @@ fun ButcherySettingsScreen(
                                                 color = ButcheryTextPrimary
                                             )
                                             Text(
-                                                text = "Tap edit for price, buying cost & stock",
+                                                text = "Tap image to change photo · Tap edit for price & stock",
                                                 fontSize = 12.sp,
                                                 color = ButcheryTextSecondary
                                             )
@@ -489,6 +519,16 @@ fun ButcherySettingsScreen(
                                             } else {
                                                 ""
                                             }
+                                            editIconKey = ButcheryPricing.normalizeIconKey(
+                                                cut.iconKey.ifBlank { ButcheryPricing.inferIconKey(cut.name) }
+                                            )
+                                            editPhotoUri = cut.photoUri
+                                        },
+                                        onChangePhotoClick = {
+                                            quickPhotoTargetCut = cut
+                                            quickPhotoLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
                                         },
                                         onToggleActive = { onToggleCutActive(cut.id, it) }
                                     )
@@ -556,6 +596,22 @@ fun ButcherySettingsScreen(
                                     color = ButcheryTextPrimary
                                 )
                             }
+                            ButcheryMeatImageEditor(
+                                meatName = editNameInput.ifBlank { cutToEdit.name },
+                                selectedIconKey = editIconKey,
+                                selectedPhotoUri = editPhotoUri,
+                                onPickPhotoClick = {
+                                    editPhotoLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                onResetPhoto = { editPhotoUri = null },
+                                onSelectPreset = { presetKey ->
+                                    editIconKey = presetKey
+                                    editPhotoUri = null
+                                },
+                                tagPrefix = "butchery_edit"
+                            )
                             OutlinedTextField(
                                 value = editNameInput,
                                 onValueChange = { editNameInput = it.take(40) },
@@ -632,6 +688,9 @@ fun ButcherySettingsScreen(
                                         val buyingPrice = editBuyingPriceInput.toIntOrNull()?.coerceAtLeast(0) ?: 0
                                         val stockKg = editStockKgInput.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
                                         onUpdateCutDetails(cutToEdit.id, cleanName, parsedPrice, buyingPrice, stockKg)
+                                        if (editIconKey != cutToEdit.iconKey || editPhotoUri != cutToEdit.photoUri) {
+                                            onUpdateCutImage(cutToEdit.id, editIconKey, editPhotoUri)
+                                        }
                                         editingCut = null
                                     },
                                     enabled = cleanName.isNotEmpty() && parsedPrice > 0,
@@ -655,8 +714,12 @@ fun ButcherySettingsScreen(
             if (showAddCutDialog) {
                 AddButcheryCutModal(
                     onDismiss = { showAddCutDialog = false },
-                    onConfirm = { name, price, buyingPrice, stockKg ->
-                        onAddCut(name, price, buyingPrice, stockKg)
+                    onConfirm = { name, price, buyingPrice, stockKg, iconKey, photoUri ->
+                        if (onAddCutWithImage != null) {
+                            onAddCutWithImage(name, price, buyingPrice, stockKg, iconKey, photoUri)
+                        } else {
+                            onAddCut(name, price, buyingPrice, stockKg)
+                        }
                         if (enabledMeatsDraft.none { it.equals(name, ignoreCase = true) }) {
                             enabledMeatsDraft = enabledMeatsDraft + name
                         }
@@ -920,7 +983,7 @@ private fun ButcheryStationTabContent(
             }
         }
 
-        if (isStandaloneStation && onSignOut != null) {
+        if (onSignOut != null) {
             OutlinedButton(
                 onClick = { showSignOutConfirm = true },
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFB42318)),
@@ -1057,6 +1120,7 @@ private fun ButcheryCutSettingsRow(
     cut: ButcheryCutEntity,
     ownerCanEdit: Boolean,
     onEditClick: () -> Unit,
+    onChangePhotoClick: () -> Unit,
     onToggleActive: (Boolean) -> Unit
 ) {
     Card(
@@ -1075,20 +1139,54 @@ private fun ButcheryCutSettingsRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color(0xFFF8FAFC),
-                border = BorderStroke(1.dp, ButcheryPalette.KeypadBorder),
-                modifier = Modifier.size(52.dp)
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .then(
+                        if (ownerCanEdit) {
+                            Modifier
+                                .clickable(onClick = onChangePhotoClick)
+                                .testTag("butchery_change_photo_${cut.id}")
+                        } else {
+                            Modifier
+                        }
+                    )
             ) {
-                Image(
-                    painter = painterResource(id = butcheryDrawableRes(cut.iconKey)),
-                    contentDescription = cut.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(14.dp))
-                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFFF8FAFC),
+                    border = BorderStroke(1.dp, ButcheryPalette.KeypadBorder),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    ButcheryCutImage(
+                        iconKey = cut.iconKey,
+                        photoUri = cut.photoUri,
+                        contentDescription = if (ownerCanEdit) "Change ${cut.name} photo" else cut.name,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(14.dp))
+                    )
+                }
+                if (ownerCanEdit) {
+                    Surface(
+                        shape = CircleShape,
+                        color = ButcheryPalette.EmeraldHeader,
+                        border = BorderStroke(1.5.dp, Color.White),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(20.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.PhotoCamera,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                    }
+                }
             }
             Column(
                 modifier = Modifier.weight(1f),
@@ -1249,14 +1347,165 @@ private fun MarginPreviewPill(marginPerKg: Int) {
 }
 
 @Composable
+private fun ButcheryMeatImageEditor(
+    meatName: String,
+    selectedIconKey: String,
+    selectedPhotoUri: String?,
+    onPickPhotoClick: () -> Unit,
+    onResetPhoto: () -> Unit,
+    onSelectPreset: (String) -> Unit,
+    tagPrefix: String
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Meat Image",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = ButcheryTextSecondary
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFFF8FAFC),
+                border = BorderStroke(1.5.dp, ButcheryPalette.EmeraldHeader.copy(alpha = 0.4f)),
+                modifier = Modifier.size(64.dp)
+            ) {
+                ButcheryCutImage(
+                    iconKey = selectedIconKey,
+                    photoUri = selectedPhotoUri,
+                    contentDescription = "$meatName image preview",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(14.dp))
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onPickPhotoClick,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ButcheryPalette.EmeraldHeader),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ButcheryPalette.EmeraldHeader),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("${tagPrefix}_pick_photo_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PhotoCamera,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (selectedPhotoUri.isNullOrBlank()) "Choose Photo" else "Change Photo",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (!selectedPhotoUri.isNullOrBlank()) {
+                    TextButton(
+                        onClick = onResetPhoto,
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .testTag("${tagPrefix}_reset_photo_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = null,
+                            tint = Color(0xFFB42318),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Use Preset Icon",
+                            fontSize = 11.sp,
+                            color = Color(0xFFB42318),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = "Or pick a meat icon",
+            fontSize = 11.sp,
+            color = ButcheryTextSecondary
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ButcheryPricing.MEAT_ICON_PRESETS.forEach { (key, label) ->
+                val isSelected = selectedPhotoUri.isNullOrBlank() && selectedIconKey.equals(key, ignoreCase = true)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelectPreset(key) }
+                        .padding(4.dp)
+                        .testTag("${tagPrefix}_preset_$key")
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) ButcheryPalette.EmeraldHeader.copy(alpha = 0.14f) else Color(0xFFF8FAFC),
+                        border = BorderStroke(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) ButcheryPalette.EmeraldHeader else ButcheryPalette.KeypadBorder
+                        ),
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = butcheryDrawableRes(key)),
+                            contentDescription = label,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                    }
+                    Text(
+                        text = label,
+                        fontSize = 10.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) ButcheryPalette.EmeraldHeader else ButcheryTextSecondary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AddButcheryCutModal(
     onDismiss: () -> Unit,
-    onConfirm: (name: String, pricePerKgKsh: Int, buyingPricePerKgKsh: Int, stockKg: Double) -> Unit
+    onConfirm: (name: String, pricePerKgKsh: Int, buyingPricePerKgKsh: Int, stockKg: Double, iconKey: String, photoUri: String?) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var priceText by remember { mutableStateOf("") }
     var buyingPriceText by remember { mutableStateOf("") }
     var stockKgText by remember { mutableStateOf("") }
+    var selectedIconKey by remember { mutableStateOf("beef") }
+    var iconManuallyPicked by remember { mutableStateOf(false) }
+    var selectedPhotoUri by remember { mutableStateOf<String?>(null) }
+
+    val addPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            selectedPhotoUri = uri.toString()
+        }
+    }
 
     val parsedSell = priceText.toIntOrNull() ?: 0
     val parsedBuy = buyingPriceText.toIntOrNull() ?: 0
@@ -1296,9 +1545,32 @@ private fun AddButcheryCutModal(
                         color = ButcheryTextPrimary
                     )
                 }
+                ButcheryMeatImageEditor(
+                    meatName = name.ifBlank { "New meat" },
+                    selectedIconKey = selectedIconKey,
+                    selectedPhotoUri = selectedPhotoUri,
+                    onPickPhotoClick = {
+                        addPhotoLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onResetPhoto = { selectedPhotoUri = null },
+                    onSelectPreset = { key ->
+                        selectedIconKey = key
+                        selectedPhotoUri = null
+                        iconManuallyPicked = true
+                    },
+                    tagPrefix = "butchery_add"
+                )
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it.take(40) },
+                    onValueChange = { raw ->
+                        val next = raw.take(40)
+                        name = next
+                        if (!iconManuallyPicked) {
+                            selectedIconKey = ButcheryPricing.inferIconKey(next)
+                        }
+                    },
                     label = { Text("Meat Name") },
                     placeholder = { Text("e.g. Beef, Goat Meat, Mutton") },
                     singleLine = true,
@@ -1370,7 +1642,7 @@ private fun AddButcheryCutModal(
                         onClick = {
                             val buyingPrice = buyingPriceText.toIntOrNull()?.coerceAtLeast(0) ?: 0
                             val stockKg = stockKgText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-                            onConfirm(name.trim(), parsedSell, buyingPrice, stockKg)
+                            onConfirm(name.trim(), parsedSell, buyingPrice, stockKg, selectedIconKey, selectedPhotoUri)
                         },
                         enabled = name.trim().isNotEmpty() && parsedSell > 0,
                         colors = ButtonDefaults.buttonColors(

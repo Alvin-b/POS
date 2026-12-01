@@ -28,6 +28,7 @@ import com.alvinb.counterpos.data.butchery.ButcheryTrendRange
 import com.alvinb.counterpos.data.local.AppDatabase
 import com.alvinb.counterpos.data.local.entity.ButcheryConfigEntity
 import com.alvinb.counterpos.data.local.entity.ButcherySaleEntity
+import com.alvinb.counterpos.data.local.entity.OutboxEntity
 import com.alvinb.counterpos.data.remote.BusinessMembership
 import com.alvinb.counterpos.data.remote.ServiceCounter
 import com.alvinb.counterpos.data.remote.SupabaseRestClient
@@ -1636,5 +1637,263 @@ class ButcheryPosTest {
         assertTrue(database.counterPosDao().getServiceCounters("shop-butchery-only").isEmpty())
         remote.clearSession()
         }
+    }
+
+    @Test
+    fun migration17To18AddsPhotoColumnsCleanly() {
+        val dbName = "migration_17_18_test.db"
+        context.deleteDatabase(dbName)
+        val v17Helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(17) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS butchery_cuts (
+                                id TEXT NOT NULL PRIMARY KEY,
+                                shopId TEXT NOT NULL,
+                                name TEXT NOT NULL,
+                                category TEXT NOT NULL,
+                                pricePerKgKsh INTEGER NOT NULL,
+                                buyingPricePerKgKsh INTEGER NOT NULL,
+                                stockGrams INTEGER NOT NULL,
+                                iconKey TEXT NOT NULL,
+                                active INTEGER NOT NULL,
+                                sortOrder INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        val db = v17Helper.writableDatabase
+        AppDatabase.MIGRATION_17_18.migrate(db)
+        val columns = mutableSetOf<String>()
+        val cursor = db.query("PRAGMA table_info(`butchery_cuts`)")
+        val nameIdx = cursor.getColumnIndex("name")
+        while (cursor.moveToNext()) {
+            if (nameIdx >= 0) columns.add(cursor.getString(nameIdx))
+        }
+        cursor.close()
+        db.close()
+        context.deleteDatabase(dbName)
+
+        assertTrue(columns.contains("photoUri"))
+        assertTrue(columns.contains("photoPath"))
+    }
+
+    @Test
+    fun updateButcheryCutImageAndPresetPreservedAcrossDetailEdits() {
+        runBlocking {
+            val shopId = "shop-meat-image"
+            repository.enrollOrUpdateButchery(
+                shopId = shopId,
+                enabled = true,
+                butcheryName = "Savannah Meats",
+                beefOnlyMode = false,
+                defaultBeefPricePerKgKsh = 680
+            )
+            val cuts = repository.observeButcheryCuts(shopId).first()
+            val beef = cuts.first { it.name == "Beef" }
+
+            val customFile = java.io.File(context.cacheDir, "test_cut_photo.jpg").apply {
+                writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()))
+            }
+            val fileUri = android.net.Uri.fromFile(customFile).toString()
+
+            assertTrue(repository.updateButcheryCutImage(beef.id, iconKey = "goat", photoUri = fileUri))
+            val afterImage = repository.observeButcheryCuts(shopId).first().first { it.id == beef.id }
+            assertEquals("goat", afterImage.iconKey)
+            assertNotNull(afterImage.photoUri)
+            val persistedPath = android.net.Uri.parse(afterImage.photoUri).path
+            assertNotNull(persistedPath)
+            assertTrue(java.io.File(persistedPath!!).exists())
+
+            // Updating cut details should keep the manually chosen icon preset & photoUri
+            assertTrue(
+                repository.updateButcheryCutDetails(
+                    cutId = beef.id,
+                    name = "Prime Rib",
+                    pricePerKgKsh = 750,
+                    buyingPricePerKgKsh = 540,
+                    stockKg = 12.0
+                )
+            )
+            val afterDetails = repository.observeButcheryCuts(shopId).first().first { it.id == beef.id }
+            assertEquals("Prime Rib", afterDetails.name)
+            assertEquals("goat", afterDetails.iconKey)
+            assertEquals(afterImage.photoUri, afterDetails.photoUri)
+
+            // Resetting photo clears photoUri cleanly and removes the copied local file
+            assertTrue(repository.updateButcheryCutImage(beef.id, iconKey = "pork", photoUri = null))
+            val afterClear = repository.observeButcheryCuts(shopId).first().first { it.id == beef.id }
+            assertEquals("pork", afterClear.iconKey)
+            assertNull(afterClear.photoUri)
+            assertFalse(java.io.File(persistedPath).exists())
+            customFile.delete()
+        }
+    }
+
+    @Test
+    fun butcherySettingsEditModalExposesPhotoAndPresetSelection() {
+        val shopId = "shop-butchery-image-ui"
+        val config = ButcheryConfigEntity(
+            shopId = shopId,
+            enabled = true,
+            butcheryName = "Ngong Butchery",
+            beefOnlyMode = false,
+            defaultBeefPricePerKgKsh = 680
+        )
+        val cuts = ButcheryPricing.defaultCuts(shopId, 680)
+        var updatedImageArgs: Triple<String, String, String?>? = null
+
+        composeRule.setContent {
+            ButcherySettingsScreen(
+                config = config,
+                cuts = cuts,
+                businessName = "Ngong Butchery",
+                ownerCanEdit = true,
+                onBack = {},
+                onSaveConfig = { _, _, _, _, _, _ -> },
+                onApplyMeatPrice = { _, _ -> },
+                onUpdateCutDetails = { _, _, _, _, _ -> },
+                onToggleCutActive = { _, _ -> },
+                onAddCut = { _, _, _, _ -> },
+                onUpdateCutImage = { id, iconKey, photoUri ->
+                    updatedImageArgs = Triple(id, iconKey, photoUri)
+                }
+            )
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("butchery_settings_tab_meats").performClick()
+        composeRule.waitForIdle()
+
+        val beefCutId = "${shopId}_beef"
+        composeRule.onNodeWithTag("butchery_settings_list")
+            .performScrollToNode(hasTestTag("butchery_change_photo_$beefCutId"))
+        composeRule.onNodeWithTag("butchery_change_photo_$beefCutId").assertIsDisplayed()
+
+        // Edit modal exposes photo picker + preset artwork selection
+        composeRule.onNodeWithTag("butchery_edit_cut_$beefCutId").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("butchery_edit_pick_photo_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("butchery_edit_preset_goat").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("butchery_confirm_edit_cut_button").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(Triple(beefCutId, "goat", null), updatedImageArgs)
+
+        // Add Meat modal also exposes photo picker
+        composeRule.onNodeWithTag("butchery_settings_list")
+            .performScrollToNode(hasTestTag("butchery_add_cut_button"))
+        composeRule.onNodeWithTag("butchery_add_cut_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("butchery_add_pick_photo_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun signOutResetsButcheryStationAndHandlesPendingOutboxWithForceOption() {
+        val remote = SupabaseRestClient(context)
+        remote.clearSession()
+        remote.saveButcheryDeviceShopId("shop-signout-test")
+
+        runBlocking {
+            // Enqueue an unsynced outbox change directly to simulate offline pending POS data
+            database.counterPosDao().enqueueOutbox(
+                OutboxEntity(
+                    operationId = "op-pending-signout-1",
+                    shopId = "shop-signout-test",
+                    actorUserId = "user-signout-1",
+                    operationType = "butchery_upsert_cut",
+                    payloadJson = "{}"
+                )
+            )
+            assertTrue(repository.pendingSignOutChangeCount() > 0)
+
+            // Non-forced signOut fails safely with an informative error instead of losing unsynced changes
+            val nonForcedError = runCatching { repository.signOut(force = false) }.exceptionOrNull()
+            assertTrue(nonForcedError is IllegalStateException)
+            assertTrue(repository.pendingSignOutChangeCount() > 0)
+        }
+
+        // ViewModel.signOut(force = false) populates pendingSignOutCount without crashing
+        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val subscriptionManager = SubscriptionManager(context)
+        val viewModel = CounterPosViewModel(repository, connectivity, subscriptionManager)
+        val field = CounterPosViewModel::class.java.getDeclaredField("_uiState")
+        field.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = field.get(viewModel) as kotlinx.coroutines.flow.MutableStateFlow<CounterPosUiState>
+        stateFlow.value = stateFlow.value.copy(
+            isButcheryStationDevice = true,
+            isButcheryWorkspaceOpen = true
+        )
+
+        viewModel.signOut(force = false)
+        val deadlineMs = System.currentTimeMillis() + 3_000L
+        while (viewModel.uiState.value.pendingSignOutCount == null && System.currentTimeMillis() < deadlineMs) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(25)
+        }
+        assertTrue((viewModel.uiState.value.pendingSignOutCount ?: 0) > 0)
+
+        // Forced signOut clears pending items and resets station/workspace flags
+        viewModel.signOut(force = true)
+        val forceDeadlineMs = System.currentTimeMillis() + 3_000L
+        while ((viewModel.uiState.value.isButcheryStationDevice || viewModel.uiState.value.pendingSignOutCount != null) &&
+            System.currentTimeMillis() < forceDeadlineMs
+        ) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(25)
+        }
+        runBlocking {
+            assertEquals(0, repository.pendingSignOutChangeCount())
+        }
+        assertFalse(viewModel.uiState.value.isButcheryStationDevice)
+        assertFalse(viewModel.uiState.value.isButcheryWorkspaceOpen)
+        assertNull(viewModel.uiState.value.pendingSignOutCount)
+        assertFalse(remote.isButcheryDeviceShop("shop-signout-test"))
+    }
+
+    @Test
+    fun ownerSettingsScreenExposesSignOutActions() {
+        var signedOutCount = 0
+        composeRule.setContent {
+            CounterPosTheme(darkTheme = false) {
+                OwnerSettingsScreen(
+                    state = CounterPosUiState(),
+                    businessName = "Savannah Club",
+                    role = "owner",
+                    registeredCounters = emptyList(),
+                    onClose = {},
+                    onBusinessNameSave = {},
+                    onLoadMembers = {},
+                    onCounterCreate = {},
+                    onCounterRename = { _, _ -> },
+                    onSignOut = { signedOutCount += 1 }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("owner_settings_top_sign_out_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("owner_settings_sign_out_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("owner_settings_confirm_sign_out_button")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, signedOutCount)
     }
 }

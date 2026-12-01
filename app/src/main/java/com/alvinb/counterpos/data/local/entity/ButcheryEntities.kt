@@ -33,7 +33,9 @@ data class ButcheryCutEntity(
     val stockGrams: Int = 0,
     val iconKey: String = "beef",
     val active: Boolean = true,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val photoUri: String? = null,
+    val photoPath: String? = null
 )
 
 @Entity(
